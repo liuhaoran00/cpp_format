@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format clang-tidy cmake ninja-build python3
+
+      - name: clang-format (check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z -- \
+            "*.c" "*.cc" "*.cpp" "*.cxx" \
+            "*.h" "*.hh" "*.hpp" "*.hxx" \
+            "*.inl" "*.ipp" | \
+            xargs -0 -r clang-format --dry-run --Werror
+
+      - name: clang-tidy (check)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "CMakeLists.txt" ]]; then
+            echo "No CMakeLists.txt found; skipping clang-tidy."
+            exit 0
+          fi
+
+          cmake -S "." -B "build" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          db_path = Path("build/compile_commands.json")
+          if not db_path.exists():
+            raise SystemExit("compile_commands.json not found after CMake configure")
+
+          db = json.loads(db_path.read_text())
+          files = []
+          seen = set()
+          for entry in db:
+            file_path = entry.get("file")
+            if not file_path or file_path in seen:
+              continue
+            seen.add(file_path)
+            files.append(file_path)
+
+          for file_path in files:
+            subprocess.check_call(
+              ["clang-tidy", "-p", "build", "-quiet", "-warnings-as-errors=*", file_path]
+            )
+          PY
